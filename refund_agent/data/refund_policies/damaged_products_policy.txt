@@ -1,0 +1,11 @@
+DEMO DATA — SAMPLE REFUND POLICY FOR HACKATHON TESTING ONLY.
+This is NOT a real business policy.
+
+Policy POL-001: Damaged and Defective Products
+Section: Damaged Products
+If a physical product arrives damaged in transit or develops a manufacturing defect, the customer may request a full refund within 60 calendar days of confirmed delivery.
+Conditions:
+- A valid order ID or invoice number is provided.
+- Evidence of damage or defect is provided (photo of the damaged item or clear written description).
+- The damage was not caused by customer misuse, accidental drops, or unauthorized modification.
+- If order ID, delivery date, or damage evidence is missing or unclear, the request must be routed to HUMAN_REVIEW_REQUIRED.

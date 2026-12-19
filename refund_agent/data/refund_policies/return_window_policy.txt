@@ -1,0 +1,11 @@
+DEMO DATA — SAMPLE REFUND POLICY FOR HACKATHON TESTING ONLY.
+This is NOT a real business policy.
+
+Policy POL-002: Standard Return and Refund Window
+Section: Return Window
+Eligible physical products may be refunded within 30 calendar days of the confirmed delivery date.
+Conditions:
+- The refund request is made within 30 calendar days of delivery.
+- A valid order ID or proof of purchase is provided.
+- The product is unused, unwashed, and in original packaging.
+- Requests submitted more than 30 calendar days after delivery are ineligible for a standard refund unless covered by POL-001 (damaged/defective) or POL-004 (delayed/missing delivery).

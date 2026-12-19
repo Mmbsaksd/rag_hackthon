@@ -1,0 +1,12 @@
+DEMO DATA — SAMPLE REFUND POLICY FOR HACKATHON TESTING ONLY.
+This is NOT a real business policy.
+
+Policy POL-003: Non-Refundable Products and Exclusions
+Section: Non-Refundable Items
+The following items are strictly non-refundable and cannot receive a refund:
+- Digital gift cards, downloadable software licenses, and activation keys once issued or delivered.
+- Perishable food items and opened personal care or hygiene products.
+- Custom-engraved or personalized merchandise.
+- Items explicitly labeled Final Sale at checkout or on the invoice.
+Conditions:
+- If an item belongs to an excluded category and is not defective on arrival, the refund must be REJECTED.

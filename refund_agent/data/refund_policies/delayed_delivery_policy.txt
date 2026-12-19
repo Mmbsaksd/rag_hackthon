@@ -1,0 +1,11 @@
+DEMO DATA — SAMPLE REFUND POLICY FOR HACKATHON TESTING ONLY.
+This is NOT a real business policy.
+
+Policy POL-004: Missing or Delayed Deliveries
+Section: Delayed Deliveries
+If a confirmed order has not been delivered after the promised delivery window:
+- A refund may be approved if the package is marked lost by the carrier or is delayed more than 14 calendar days past the estimated delivery date.
+Conditions:
+- A valid order ID is required to verify shipment status.
+- Carrier tracking must confirm non-delivery or delay exceeding 14 calendar days.
+- If tracking status or order confirmation is unavailable, escalate to HUMAN_REVIEW_REQUIRED.
