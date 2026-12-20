@@ -1,4 +1,4 @@
-"""Pydantic schemas for extraction, ontology, decisions, guardrails, and evaluation."""
+"""Pydantic schemas for extraction, query entities, decisions, guardrails, and evaluation."""
 
 from __future__ import annotations
 
@@ -21,6 +21,15 @@ class InputExtractionResult(BaseModel):
     refund_reason: str | None = None
     complaint_text: str | None = None
     evidence_description: str | None = None
+
+
+class QueryEntities(BaseModel):
+    """Refund-related entities extracted from a customer query for Neo4j graph lookup."""
+
+    entities: list[str] = Field(
+        default_factory=list,
+        description="Important entity names such as products, order IDs, policy topics, or defect terms",
+    )
 
 
 class PolicyReference(BaseModel):
@@ -56,40 +65,20 @@ class GuardrailResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
-class GraphEntity(BaseModel):
-    entity_type: str
-    entity_id: str
-    name: str = ""
-    description: str = ""
-
-
-class GraphRelationship(BaseModel):
-    source_type: str
-    source_id: str
-    relationship_type: str
-    target_type: str
-    target_id: str
-
-
-class OntologyExtractionResult(BaseModel):
-    entities: list[GraphEntity] = Field(default_factory=list)
-    relationships: list[GraphRelationship] = Field(default_factory=list)
-
-
 class IngestionResponse(BaseModel):
     status: Literal["ok", "partial", "error"]
     documents_processed: int
     chunks_stored: int
-    entities_stored: int
-    relationships_stored: int
+    graph_documents_stored: int
     policy_ids: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
 
 
 class JudgeResult(BaseModel):
+    """Offline LLM-as-a-Judge quality evaluation (1–5 scale)."""
+
     policy_adherence: int = Field(..., ge=1, le=5)
     evidence_grounding: int = Field(..., ge=1, le=5)
-    reasoning_consistency: int = Field(..., ge=1, le=5)
-    justification_quality: int = Field(..., ge=1, le=5)
+    reasoning_quality: int = Field(..., ge=1, le=5)
     overall_score: float = Field(..., ge=1.0, le=5.0)
-    judge_explanation: str = Field(..., min_length=1)
+    explanation: str = Field(..., min_length=1)

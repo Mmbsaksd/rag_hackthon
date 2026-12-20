@@ -1,4 +1,4 @@
-"""Simple policy ingestion: PDF/DOCX/TXT -> chunks -> embeddings -> ChromaDB + Neo4j ontology."""
+"""Single-database Neo4j ingestion: PDF/DOCX/TXT -> LLMGraphTransformer -> Neo4j + Hybrid Vector Index."""
 
 from __future__ import annotations
 
@@ -14,12 +14,12 @@ from docx import Document as DocxDocument
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from config import get_settings
+from config import get_llm, get_settings
 from ontology.graph import (
-    create_neo4j_driver,
-    ensure_constraints,
-    extract_ontology_from_text,
-    store_policy_in_neo4j,
+    ALLOWED_NODES,
+    ALLOWED_RELATIONSHIPS,
+    create_entity_fulltext_index,
+    get_neo4j_graph,
 )
 from processing.schemas import IngestionResponse
 
@@ -48,17 +48,31 @@ def get_embeddings():
     )
 
 
-def get_vector_store(embeddings=None):
-    """Return the persistent ChromaDB vector store."""
-    from langchain_chroma import Chroma
+def get_neo4j_vector_class():
+    """Import Neo4jVector (prefer langchain_neo4j, fallback to langchain_community)."""
+    try:
+        from langchain_neo4j import Neo4jVector
+    except ImportError:
+        from langchain_community.vectorstores import Neo4jVector
+    return Neo4jVector
 
+
+def build_hybrid_vector_store(embeddings=None):
+    """Build or attach Neo4jVector hybrid index (vector + BM25 full-text) on :Document nodes."""
     settings = get_settings()
-    persist_dir = Path(settings.chroma_persist_directory)
-    persist_dir.mkdir(parents=True, exist_ok=True)
-    return Chroma(
-        collection_name=settings.chroma_collection_name,
-        embedding_function=embeddings or get_embeddings(),
-        persist_directory=str(persist_dir),
+    Neo4jVector = get_neo4j_vector_class()
+    return Neo4jVector.from_existing_graph(
+        embedding=embeddings or get_embeddings(),
+        url=settings.neo4j_uri,
+        username=settings.neo4j_username,
+        password=settings.neo4j_password,
+        database=settings.neo4j_database,
+        index_name=settings.neo4j_vector_index,
+        keyword_index_name=settings.neo4j_keyword_index,
+        search_type="hybrid",
+        node_label=settings.neo4j_doc_label,
+        text_node_properties=["text"],
+        embedding_node_property="embedding",
     )
 
 
@@ -116,7 +130,7 @@ def build_policy_documents(
     policy_id: str | None = None,
     policy_name: str | None = None,
 ) -> list[Document]:
-    """Load, chunk, and attach policy metadata to LangChain Documents."""
+    """Load, split, and attach policy metadata to LangChain Documents."""
     settings = get_settings()
     pages = load_policy_pages(file_path)
     if not pages:
@@ -153,12 +167,14 @@ def build_policy_documents(
                 chunk_pid = current_pid
 
             current_section = _detect_section(content, default=current_section)
+            cid = _chunk_id(source_doc, chunk_pid, page_num, content)
             meta: dict[str, Any] = {
+                "id": cid,
                 "policy_id": chunk_pid,
                 "policy_name": doc_name,
                 "section": current_section,
                 "source_document": source_doc,
-                "chunk_id": _chunk_id(source_doc, chunk_pid, page_num, content),
+                "chunk_id": cid,
             }
             if page_num is not None:
                 meta["page_number"] = int(page_num)
@@ -167,87 +183,100 @@ def build_policy_documents(
     return docs
 
 
+def _ensure_document_metadata(graph, docs: list[Document]) -> None:
+    """Persist policy metadata directly on :Document nodes so hybrid vector & graph lookups match."""
+    label = get_settings().neo4j_doc_label
+    for doc in docs:
+        meta = doc.metadata
+        graph.query(
+            f"MERGE (d:{label} {{id: $id}}) "
+            "SET d.text = $text, "
+            "    d.chunk_id = $chunk_id, "
+            "    d.policy_id = $policy_id, "
+            "    d.policy_name = $policy_name, "
+            "    d.section = $section, "
+            "    d.source_document = $source_document, "
+            "    d.page_number = $page_number",
+            params={
+                "id": meta["chunk_id"],
+                "text": doc.page_content,
+                "chunk_id": meta["chunk_id"],
+                "policy_id": meta["policy_id"],
+                "policy_name": meta["policy_name"],
+                "section": meta["section"],
+                "source_document": meta["source_document"],
+                "page_number": meta.get("page_number"),
+            },
+        )
+
+
 def ingest_policy_files(
     file_paths: list[Path],
     policy_id: str | None = None,
     policy_name: str | None = None,
-    vector_store=None,
-    neo4j_driver=None,
-    llm=None,
+    neo4j_graph=None,
+    transformer=None,
+    embeddings=None,
+    build_index: bool = True,
 ) -> IngestionResponse:
-    """Ingest policy documents into ChromaDB and extract ontology entities into Neo4j."""
-    settings = get_settings()
-    store = vector_store if vector_store is not None else get_vector_store()
+    """Ingest policy documents into Neo4j using LLMGraphTransformer + Neo4jVector hybrid index."""
+    graph = neo4j_graph or get_neo4j_graph()
+    if transformer is None:
+        from langchain_experimental.graph_transformers import LLMGraphTransformer
 
-    owns_driver = False
-    driver = neo4j_driver
-    errors: list[str] = []
-
-    if driver is None:
-        try:
-            driver = create_neo4j_driver()
-            owns_driver = True
-        except Exception as exc:
-            errors.append(f"Neo4j unavailable: {exc}")
-            logger.error("Neo4j unavailable during ingestion: %s", exc)
-
-    if driver is not None:
-        try:
-            ensure_constraints(driver, settings.neo4j_database)
-        except Exception as exc:
-            errors.append(f"Neo4j constraint setup failed: {exc}")
+        graph_transformer = LLMGraphTransformer(
+            llm=get_llm(),
+            allowed_nodes=list(ALLOWED_NODES),
+            allowed_relationships=list(ALLOWED_RELATIONSHIPS),
+        )
+    else:
+        graph_transformer = transformer
 
     docs_processed = 0
-    chunks_stored = 0
-    entities_stored = 0
-    relationships_stored = 0
+    all_chunks: list[Document] = []
+    graph_docs_stored = 0
     policy_ids: set[str] = set()
+    errors: list[str] = []
 
-    try:
-        for fp in file_paths:
-            docs = build_policy_documents(fp, policy_id=policy_id, policy_name=policy_name)
-            if not docs:
-                errors.append(f"No readable text found in '{fp.name}'.")
-                continue
+    for fp in file_paths:
+        docs = build_policy_documents(fp, policy_id=policy_id, policy_name=policy_name)
+        if not docs:
+            errors.append(f"No readable text found in '{fp.name}'.")
+            continue
 
-            unique_docs = {d.metadata["chunk_id"]: d for d in docs}
-            batch = list(unique_docs.values())
-            store.add_documents(documents=batch, ids=list(unique_docs.keys()))
-            docs_processed += 1
-            chunks_stored += len(batch)
+        # Deduplicate repeated chunks inside batch using deterministic chunk_id
+        unique = {d.metadata["chunk_id"]: d for d in docs}
+        batch = list(unique.values())
+        docs_processed += 1
+        all_chunks.extend(batch)
+        policy_ids.update(d.metadata["policy_id"] for d in batch)
 
-            for doc in batch:
-                meta = doc.metadata
-                pid = meta["policy_id"]
-                policy_ids.add(pid)
-                if driver is None:
-                    continue
+        # Ensure :Document nodes exist with metadata required for hybrid retrieval
+        _ensure_document_metadata(graph, batch)
 
-                extraction = None
-                try:
-                    extraction = extract_ontology_from_text(doc.page_content, policy_id=pid, llm=llm)
-                except Exception as exc:
-                    errors.append(f"Ontology extraction failed for {pid}/{meta['chunk_id']}: {exc}")
+        # Notebook pattern: LLMGraphTransformer -> convert_to_graph_documents -> add_graph_documents
+        graph_docs = graph_transformer.convert_to_graph_documents(batch)
+        graph.add_graph_documents(graph_docs, baseEntityLabel=True, include_source=True)
+        graph_docs_stored += len(graph_docs)
 
-                try:
-                    ent_n, rel_n = store_policy_in_neo4j(
-                        driver, settings.neo4j_database, meta, doc.page_content, extraction
-                    )
-                    entities_stored += ent_n
-                    relationships_stored += rel_n
-                except Exception as exc:
-                    errors.append(f"Neo4j write failed for {pid}/{meta['chunk_id']}: {exc}")
+    if all_chunks:
+        try:
+            create_entity_fulltext_index(graph)
+        except Exception as exc:
+            errors.append(f"Full-text entity index setup failed: {exc}")
 
-        status = "error" if docs_processed == 0 else ("partial" if errors else "ok")
-        return IngestionResponse(
-            status=status,
-            documents_processed=docs_processed,
-            chunks_stored=chunks_stored,
-            entities_stored=entities_stored,
-            relationships_stored=relationships_stored,
-            policy_ids=sorted(policy_ids),
-            errors=errors,
-        )
-    finally:
-        if owns_driver and driver is not None:
-            driver.close()
+        if build_index:
+            try:
+                build_hybrid_vector_store(embeddings=embeddings)
+            except Exception as exc:
+                errors.append(f"Neo4jVector hybrid index build failed: {exc}")
+
+    status = "error" if docs_processed == 0 else ("partial" if errors else "ok")
+    return IngestionResponse(
+        status=status,
+        documents_processed=docs_processed,
+        chunks_stored=len(all_chunks),
+        graph_documents_stored=graph_docs_stored,
+        policy_ids=sorted(policy_ids),
+        errors=errors,
+    )

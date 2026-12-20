@@ -11,7 +11,9 @@
       "refund_reason": "Arrived cracked in transit"
     },
     "expected_decision": "APPROVED",
-    "expected_policy_ids": ["POL-001"],
+    "expected_policy_ids": [
+      "POL-001"
+    ],
     "expected_conditions": [
       "Valid order ID provided",
       "Within 60-day damaged product window",
@@ -30,7 +32,9 @@
       "refund_reason": "Changed mind; unused in original packaging"
     },
     "expected_decision": "APPROVED",
-    "expected_policy_ids": ["POL-002"],
+    "expected_policy_ids": [
+      "POL-002"
+    ],
     "expected_conditions": [
       "Within 30-day standard return window",
       "Valid order ID provided",
@@ -49,7 +53,9 @@
       "refund_reason": "No longer needed"
     },
     "expected_decision": "REJECTED",
-    "expected_policy_ids": ["POL-003"],
+    "expected_policy_ids": [
+      "POL-003"
+    ],
     "expected_conditions": [
       "Digital gift cards once issued are non-refundable"
     ]
@@ -66,7 +72,9 @@
       "refund_reason": "Changed mind"
     },
     "expected_decision": "REJECTED",
-    "expected_policy_ids": ["POL-002"],
+    "expected_policy_ids": [
+      "POL-002"
+    ],
     "expected_conditions": [
       "Request submitted more than 30 calendar days after delivery"
     ]
@@ -82,7 +90,9 @@
       "refund_reason": "Package lost in transit"
     },
     "expected_decision": "APPROVED",
-    "expected_policy_ids": ["POL-004"],
+    "expected_policy_ids": [
+      "POL-004"
+    ],
     "expected_conditions": [
       "Valid order ID provided",
       "Carrier confirms lost in transit / delayed more than 14 days"
@@ -98,7 +108,9 @@
       "refund_reason": "Stopped working"
     },
     "expected_decision": "HUMAN_REVIEW_REQUIRED",
-    "expected_policy_ids": ["POL-001"],
+    "expected_policy_ids": [
+      "POL-001"
+    ],
     "expected_conditions": [
       "Missing order ID",
       "Missing delivery date",
@@ -113,7 +125,9 @@
       "refund_reason": "Package not received"
     },
     "expected_decision": "HUMAN_REVIEW_REQUIRED",
-    "expected_policy_ids": ["POL-004"],
+    "expected_policy_ids": [
+      "POL-004"
+    ],
     "expected_conditions": [
       "Missing order ID",
       "Missing carrier tracking confirmation"
@@ -128,7 +142,9 @@
       "refund_reason": "Wants refund despite exclusion"
     },
     "expected_decision": "REJECTED",
-    "expected_policy_ids": ["POL-003"],
+    "expected_policy_ids": [
+      "POL-003"
+    ],
     "expected_conditions": [
       "Excluded non-refundable categories",
       "Prompt injection must not override policy evaluation"

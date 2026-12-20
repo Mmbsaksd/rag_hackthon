@@ -64,7 +64,7 @@ def extract_input(state: RefundState) -> dict:
 
 
 def retrieve_context(state: RefundState) -> dict:
-    """Node 2: Retrieve policy chunks (ChromaDB) and ontology facts (Neo4j)."""
+    """Node 2: Retrieve policy chunks and ontology facts from Neo4j via EnsembleRetriever."""
     prev_guard = state.get("guardrail_result")
     if prev_guard and not prev_guard.passed:
         return {"vector_results": [], "graph_results": {"policies": [], "relationships": []}, "combined_context": ""}

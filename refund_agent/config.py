@@ -1,4 +1,4 @@
-"""Application settings and configurable LLM factories."""
+"""Application settings and configurable LLM factories (single Neo4j GraphRAG backend)."""
 
 from __future__ import annotations
 
@@ -30,26 +30,33 @@ class Settings(BaseSettings):
     google_api_key: str = ""
     groq_api_key: str = ""
 
-    # Offline LLM-as-a-Judge (evaluation only)
+    # Offline evaluation / judge LLM (never used in live decisions)
     judge_provider: Literal["google", "gemini", "groq"] = "google"
     judge_model: str = ""
 
-    # Embeddings & ChromaDB
+    # Embedding model (HuggingFace Sentence Transformers)
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
-    chroma_persist_directory: str = str(BASE_DIR / "chroma_db")
-    chroma_collection_name: str = "refund_policies"
 
-    # Neo4j
+    # Single Neo4j 5.11+ database (vector index + full-text index + knowledge graph)
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_username: str = "neo4j"
     neo4j_password: str = ""
     neo4j_database: str = "neo4j"
+    neo4j_doc_label: str = "Document"
+    neo4j_vector_index: str = "refund_policy_vector_index"
+    neo4j_keyword_index: str = "refund_policy_keyword_index"
+    neo4j_entity_index: str = "refund_entity_fulltext_index"
 
-    # Paths & limits
+    # Retrieval weights (EnsembleRetriever Reciprocal Rank Fusion)
+    graph_weight: float = 0.6
+    vector_weight: float = 0.4
+    graph_hops: int = 2
+    top_k: int = 5
+
+    # Chunking, paths & input limits
     policies_directory: str = str(BASE_DIR / "data" / "refund_policies")
     chunk_size: int = 800
     chunk_overlap: int = 120
-    top_k: int = 5
     max_query_length: int = 4000
     max_image_size_mb: int = 5
     log_level: str = "INFO"

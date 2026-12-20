@@ -1,4 +1,4 @@
-"""Minimal FastAPI entrypoint for the Refund Eligibility Verification System."""
+"""Minimal FastAPI entrypoint for the Neo4j GraphRAG Refund Verification System."""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 
 from config import configure_logging, get_settings
-from ontology.graph import check_neo4j_connection
+from ontology.graph import get_neo4j_health
 from orchestrator.workflow import refund_workflow
 from processing.schemas import IngestionResponse, RefundDecision
-from rag.ingestion import SUPPORTED_EXTENSIONS, get_vector_store, ingest_policy_files
+from rag.ingestion import SUPPORTED_EXTENSIONS, ingest_policy_files
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -20,18 +20,17 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    settings = get_settings()
-    Path(settings.policies_directory).mkdir(parents=True, exist_ok=True)
-    Path(settings.chroma_persist_directory).mkdir(parents=True, exist_ok=True)
-    logger.info("Refund Verification API started (provider=%s).", settings.llm_provider)
+    Path(get_settings().policies_directory).mkdir(parents=True, exist_ok=True)
+    logger.info("Refund Verification API started (provider=%s).", get_settings().llm_provider)
     yield
 
 
 app = FastAPI(
-    title="Refund Eligibility Verification API",
+    title="Refund Eligibility Verification API (Neo4j GraphRAG)",
     description=(
-        "GraphRAG refund eligibility verification (APPROVED, REJECTED, or HUMAN_REVIEW_REQUIRED). "
-        "Does not execute actual refunds."
+        "Single-database Neo4j GraphRAG refund verification using LangChain, LangGraph, "
+        "Neo4jVector hybrid search, GraphRetriever, and EnsembleRetriever (RRF). "
+        "Returns APPROVED, REJECTED, or HUMAN_REVIEW_REQUIRED only — never executes refunds."
     ),
     version="1.0.0",
     lifespan=lifespan,
@@ -40,22 +39,12 @@ app = FastAPI(
 
 @app.get("/health")
 def health_check() -> dict:
-    """Check API, ChromaDB, and Neo4j connectivity."""
-    chroma_ok = False
-    chroma_count = None
-    chroma_error = None
-    try:
-        chroma_count = get_vector_store()._collection.count()
-        chroma_ok = True
-    except Exception as exc:
-        chroma_error = str(exc)
-
-    neo4j_ok = check_neo4j_connection()
+    """Check API and Neo4j (vector index + knowledge graph) health."""
+    neo4j_status = get_neo4j_health()
     return {
-        "status": "ok" if (chroma_ok and neo4j_ok) else "degraded",
+        "status": "ok" if neo4j_status["connected"] else "degraded",
         "llm_provider": get_settings().llm_provider,
-        "chromadb": {"connected": chroma_ok, "policy_chunks": chroma_count, "error": chroma_error},
-        "neo4j": {"connected": neo4j_ok},
+        "neo4j": neo4j_status,
     }
 
 
@@ -65,7 +54,7 @@ async def ingest_policies(
     policy_id: str | None = Form(default=None),
     policy_name: str | None = Form(default=None),
 ) -> IngestionResponse:
-    """Upload refund policy documents and ingest into ChromaDB and Neo4j."""
+    """Upload policy documents and ingest into Neo4j graph + hybrid vector index."""
     policies_dir = Path(get_settings().policies_directory)
     policies_dir.mkdir(parents=True, exist_ok=True)
 

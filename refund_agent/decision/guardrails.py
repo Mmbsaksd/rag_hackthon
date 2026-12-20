@@ -20,7 +20,6 @@ ALLOWED_DECISIONS = frozenset({"APPROVED", "REJECTED", "HUMAN_REVIEW_REQUIRED"})
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ALLOWED_PIL_FORMATS = {"JPEG", "JPG", "PNG", "WEBP"}
 
-_MAX_COSINE_DISTANCE = 1.2
 _POLICY_MENTION_RE = re.compile(r"\b(POL-[A-Z0-9-]+)\b", re.I)
 _ALLOW_RE = re.compile(r"\b(may request a (?:full )?refund|eligible for a (?:full )?refund|is refundable)\b", re.I)
 _DENY_RE = re.compile(r"\b(non-refundable|ineligible|strictly prohibited|cannot receive a refund|must be rejected)\b", re.I)
@@ -155,19 +154,16 @@ def validate_pre_decision(
         return GuardrailResult(
             passed=False,
             stage="pre_decision",
-            reasons=["No relevant refund policies were retrieved from ChromaDB or Neo4j."],
+            reasons=["No relevant refund policies were retrieved from Neo4j."],
             warnings=warnings,
         )
 
     if vector_results and not any(c.get("policy_id") and c.get("chunk_id") for c in vector_results):
         reasons.append("Retrieved policy chunks are missing required policy_id or chunk_id.")
 
-    # Policy relevance check when vector distance scores are available (cosine distance in [0, 2])
-    scored = [c.get("score") for c in vector_results if isinstance(c.get("score"), (int, float))]
-    if scored and min(scored) > _MAX_COSINE_DISTANCE:
-        reasons.append(
-            f"No sufficiently relevant policy found (best vector distance={min(scored):.2f} > {_MAX_COSINE_DISTANCE})."
-        )
+    # Basic relevance check: retrieved policy text must be non-empty
+    if vector_results and not any((c.get("content") or "").strip() for c in vector_results):
+        reasons.append("Retrieved policy chunks contained no readable policy text.")
 
     has_substance = any(
         [

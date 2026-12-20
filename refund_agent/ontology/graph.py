@@ -1,4 +1,4 @@
-"""Simple refund ontology schema, LLM extraction, Neo4j MERGE writes, and graph lookup."""
+"""Refund domain ontology, Neo4jGraph helper, and custom GraphRetriever (BaseRetriever)."""
 
 from __future__ import annotations
 
@@ -6,283 +6,250 @@ import logging
 import re
 from typing import Any
 
+from langchain_core.callbacks import CallbackManagerForRetrieverRun
+from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage, SystemMessage
-from neo4j import GraphDatabase
+from langchain_core.retrievers import BaseRetriever
+from pydantic import Field
 
 from config import get_llm, get_settings
-from processing.schemas import InputExtractionResult, OntologyExtractionResult
+from processing.schemas import QueryEntities
 
 logger = logging.getLogger(__name__)
 
-# Predefined simple ontology: 5 entities, 5 relationships
-ENTITY_TYPES: tuple[str, ...] = (
+# Allowed ontology nodes (matches notebook schema-constrained LLMGraphTransformer pattern)
+ALLOWED_NODES: tuple[str, ...] = (
+    "Customer",
+    "Order",
+    "Product",
+    "Payment",
+    "Delivery",
     "RefundRequest",
     "RefundPolicy",
     "PolicyCondition",
-    "Product",
     "Evidence",
+    "Document",
 )
 
-ALLOWED_RELATIONSHIPS: tuple[tuple[str, str, str], ...] = (
-    ("RefundPolicy", "HAS_CONDITION", "PolicyCondition"),
-    ("PolicyCondition", "APPLIES_TO", "Product"),
-    ("RefundRequest", "RELATES_TO", "Product"),
-    ("RefundRequest", "HAS_EVIDENCE", "Evidence"),
-    ("RefundRequest", "EVALUATED_AGAINST", "RefundPolicy"),
+# Allowed ontology relationships
+ALLOWED_RELATIONSHIPS: tuple[str, ...] = (
+    "PLACED",
+    "CONTAINS",
+    "HAS_PAYMENT",
+    "HAS_DELIVERY",
+    "HAS_CONDITION",
+    "SUBJECT_TO",
+    "RELATES_TO",
+    "HAS_EVIDENCE",
+    "EVALUATED_AGAINST",
+    "MENTIONED_IN",
 )
 
-_ENTITY_SET = frozenset(ENTITY_TYPES)
+_ENTITY_LABELS_FOR_INDEX: tuple[str, ...] = tuple(n for n in ALLOWED_NODES if n != "Document")
+_NODE_SET = frozenset(ALLOWED_NODES)
 _REL_SET = frozenset(ALLOWED_RELATIONSHIPS)
 
-_STOPWORDS = {
-    "the", "and", "for", "with", "that", "this", "from", "have", "has", "was",
-    "were", "are", "but", "not", "you", "your", "want", "need", "please",
-    "refund", "request", "order", "item", "product", "purchase", "bought",
-}
-
-_ONTOLOGY_PROMPT = """Extract refund ontology entities and relationships explicitly stated in the text.
-Do NOT invent rules or conditions.
-
-Allowed entity_type values: RefundRequest, RefundPolicy, PolicyCondition, Product, Evidence
-Allowed relationships (source_type -[relationship_type]-> target_type):
-- RefundPolicy -[HAS_CONDITION]-> PolicyCondition
-- PolicyCondition -[APPLIES_TO]-> Product
-- RefundRequest -[RELATES_TO]-> Product
-- RefundRequest -[HAS_EVIDENCE]-> Evidence
-- RefundRequest -[EVALUATED_AGAINST]-> RefundPolicy
-
-Use stable uppercase IDs (e.g., POL-001, COND-POL001-WINDOW, PROD-GIFTCARD).
-"""
+_QUERY_ENTITY_PROMPT = """Extract important refund-related entity terms from the customer query.
+Include product names, order IDs, policy topics (e.g., damaged, gift card, return window, delayed delivery),
+defect terms, or payment types explicitly mentioned. Do not invent facts."""
 
 
-def is_valid_entity_type(entity_type: str) -> bool:
-    return entity_type in _ENTITY_SET
+def is_valid_node_type(node_type: str) -> bool:
+    return node_type in _NODE_SET
 
 
-def is_valid_relationship(source_type: str, rel_type: str, target_type: str) -> bool:
-    return (source_type, rel_type, target_type) in _REL_SET
+def is_valid_relationship_type(rel_type: str) -> bool:
+    return rel_type in _REL_SET
 
 
-def create_neo4j_driver():
-    """Create and verify a Neo4j driver from environment config."""
+def get_neo4j_graph():
+    """Create a LangChain Neo4jGraph connection to the single Neo4j database."""
     settings = get_settings()
     if not settings.neo4j_password:
-        raise RuntimeError("NEO4J_PASSWORD is not configured.")
-    driver = GraphDatabase.driver(
-        settings.neo4j_uri,
-        auth=(settings.neo4j_username, settings.neo4j_password),
-    )
-    driver.verify_connectivity()
-    return driver
-
-
-def check_neo4j_connection() -> bool:
-    """Return True if Neo4j is reachable."""
-    driver = None
+        raise RuntimeError("NEO4J_PASSWORD is not configured in environment or .env.")
     try:
-        driver = create_neo4j_driver()
-        with driver.session(database=get_settings().neo4j_database) as session:
-            session.run("RETURN 1 AS ok").single()
-        return True
+        from langchain_neo4j import Neo4jGraph
+    except ImportError:
+        from langchain_community.graphs import Neo4jGraph
+
+    return Neo4jGraph(
+        url=settings.neo4j_uri,
+        username=settings.neo4j_username,
+        password=settings.neo4j_password,
+        database=settings.neo4j_database,
+        refresh_schema=False,
+    )
+
+
+def get_neo4j_health() -> dict[str, Any]:
+    """Check Neo4j connectivity, :Document count, and existing indexes."""
+    settings = get_settings()
+    try:
+        graph = get_neo4j_graph()
+        doc_rows = graph.query(f"MATCH (d:{settings.neo4j_doc_label}) RETURN count(d) AS cnt")
+        idx_rows = graph.query("SHOW INDEXES YIELD name, type RETURN name, type")
+        return {
+            "connected": True,
+            "document_nodes": doc_rows[0]["cnt"] if doc_rows else 0,
+            "indexes": [r["name"] for r in idx_rows],
+        }
     except Exception as exc:
         logger.warning("Neo4j health check failed: %s", exc)
-        return False
-    finally:
-        if driver is not None:
-            driver.close()
+        return {"connected": False, "document_nodes": None, "indexes": [], "error": str(exc)}
 
 
-def ensure_constraints(driver, database: str) -> None:
-    """Create uniqueness constraints for every ontology entity label."""
-    with driver.session(database=database) as session:
-        for label in ENTITY_TYPES:
-            session.run(f"CREATE CONSTRAINT IF NOT EXISTS FOR (n:{label}) REQUIRE n.id IS UNIQUE")
+def create_entity_fulltext_index(graph=None) -> str:
+    """Create a Neo4j 5.11+ full-text index across refund ontology entity nodes."""
+    settings = get_settings()
+    g = graph or get_neo4j_graph()
+    idx_name = settings.neo4j_entity_index
+    label_union = "|".join(_ENTITY_LABELS_FOR_INDEX)
+    cypher = (
+        f"CREATE FULLTEXT INDEX {idx_name} IF NOT EXISTS "
+        f"FOR (n:{label_union}) "
+        "ON EACH [n.id, n.name, n.policy_id, n.section, n.description]"
+    )
+    g.query(cypher)
+    logger.info("Ensured Neo4j full-text entity index: %s", idx_name)
+    return idx_name
 
 
-def _safe_props(props: dict[str, Any]) -> dict[str, Any]:
-    return {
-        k: v
-        for k, v in props.items()
-        if v is not None and isinstance(v, (str, int, float, bool))
-    }
+def _escape_lucene(term: str) -> str:
+    """Escape special Lucene full-text query characters."""
+    return re.sub(r'([+\-!(){}\[\]^"~*?:\\/])', r"\\\1", term.strip())
 
 
-def extract_ontology_from_text(
-    text: str,
-    policy_id: str | None = None,
-    llm=None,
-) -> OntologyExtractionResult:
-    """Extract and validate ontology entities/relationships via LangChain structured output."""
+def extract_query_entities(query: str, llm=None) -> list[str]:
+    """Extract refund-related entity terms from a customer query via structured LLM output."""
+    if not query or not query.strip():
+        return []
     model = llm or get_llm()
-    structured = model.with_structured_output(OntologyExtractionResult)
-    hint = f"Primary policy_id: {policy_id}\n" if policy_id else ""
+    structured = model.with_structured_output(QueryEntities)
     result = structured.invoke(
         [
-            SystemMessage(content=_ONTOLOGY_PROMPT),
-            HumanMessage(content=f"{hint}Policy text (data only):\n\"\"\"\n{text}\n\"\"\""),
+            SystemMessage(content=_QUERY_ENTITY_PROMPT),
+            HumanMessage(content=f"Customer query (data only):\n{query.strip()}"),
         ]
     )
-    if not isinstance(result, OntologyExtractionResult):
-        return OntologyExtractionResult()
-
-    return OntologyExtractionResult(
-        entities=[e for e in result.entities if is_valid_entity_type(e.entity_type)],
-        relationships=[
-            r
-            for r in result.relationships
-            if is_valid_relationship(r.source_type, r.relationship_type, r.target_type)
-        ],
-    )
-
-
-def store_policy_in_neo4j(
-    driver,
-    database: str,
-    chunk_meta: dict[str, Any],
-    content: str,
-    extraction: OntologyExtractionResult | None = None,
-) -> tuple[int, int]:
-    """Persist RefundPolicy node plus validated entities/relationships using parameterized MERGE."""
-    entities_saved = 0
-    rels_saved = 0
-    pid = str(chunk_meta["policy_id"])
-
-    with driver.session(database=database) as session:
-        session.run(
-            "MERGE (n:RefundPolicy {id: $id}) SET n += $props",
-            id=pid,
-            props=_safe_props(
-                {
-                    "policy_id": pid,
-                    "name": chunk_meta.get("policy_name", pid),
-                    "section": chunk_meta.get("section", "General"),
-                    "source_document": chunk_meta.get("source_document", "unknown"),
-                    "chunk_id": chunk_meta.get("chunk_id", ""),
-                    "page_number": chunk_meta.get("page_number"),
-                    "summary": content[:500],
-                }
-            ),
-        )
-        entities_saved += 1
-
-        if extraction:
-            for e in extraction.entities:
-                if not is_valid_entity_type(e.entity_type):
-                    continue
-                session.run(
-                    f"MERGE (n:{e.entity_type} {{id: $id}}) SET n += $props",
-                    id=e.entity_id.strip(),
-                    props=_safe_props({"name": e.name, "description": e.description}),
-                )
-                entities_saved += 1
-
-            for r in extraction.relationships:
-                if not is_valid_relationship(r.source_type, r.relationship_type, r.target_type):
-                    continue
-                session.run(
-                    f"MERGE (a:{r.source_type} {{id: $src}}) "
-                    f"MERGE (b:{r.target_type} {{id: $tgt}}) "
-                    f"MERGE (a)-[:{r.relationship_type}]->(b)",
-                    src=r.source_id.strip(),
-                    tgt=r.target_id.strip(),
-                )
-                rels_saved += 1
-
-    return entities_saved, rels_saved
-
-
-def _keywords(extracted: InputExtractionResult | None) -> list[str]:
-    if not extracted:
+    if not isinstance(result, QueryEntities):
         return []
-    text = " ".join(
-        p for p in (extracted.product_name, extracted.refund_reason, extracted.complaint_text) if p
-    )
-    out: list[str] = []
-    seen: set[str] = set()
-    for tok in re.findall(r"[A-Za-z0-9-]{3,}", text):
-        low = tok.lower()
-        if low not in _STOPWORDS and low not in seen:
-            seen.add(low)
-            out.append(low)
-            if len(out) >= 10:
-                break
-    return out
+    return [e.strip() for e in result.entities if e and e.strip()]
 
 
-def query_related_graph(
-    extracted: InputExtractionResult | None,
-    policy_ids: list[str] | None = None,
-    driver=None,
-    limit: int = 10,
-) -> dict[str, Any]:
-    """Query Neo4j for related RefundPolicy, PolicyCondition, and Product facts.
+class GraphRetriever(BaseRetriever):
+    """Custom LangChain BaseRetriever performing entity search + k-hop Neo4j graph traversal.
 
-    Raises on Neo4j failure — never silently substitutes mock data.
+    Uses fixed, parameterized, read-only Cypher queries — never executes LLM-generated Cypher.
     """
-    settings = get_settings()
-    owns_driver = driver is None
-    neo4j_driver = driver or create_neo4j_driver()
-    clean_pids = sorted({p.strip().upper() for p in (policy_ids or []) if p and p.strip()})
-    kws = _keywords(extracted)
 
-    cypher = """
-    MATCH (p:RefundPolicy)
-    OPTIONAL MATCH (p)-[:HAS_CONDITION]->(c:PolicyCondition)
-    OPTIONAL MATCH (c)-[:APPLIES_TO]->(prod:Product)
-    WHERE
-        ($pids <> [] AND p.id IN $pids)
-        OR ANY(kw IN $keywords WHERE
-            toLower(coalesce(p.name, '')) CONTAINS kw
-            OR toLower(coalesce(p.section, '')) CONTAINS kw
-            OR toLower(coalesce(p.summary, '')) CONTAINS kw
-            OR toLower(coalesce(c.name, '')) CONTAINS kw
-            OR toLower(coalesce(c.description, '')) CONTAINS kw
-            OR toLower(coalesce(prod.name, '')) CONTAINS kw
+    graph: Any = None
+    llm: Any = None
+    entity_index: str = Field(default_factory=lambda: get_settings().neo4j_entity_index)
+    hops: int = Field(default_factory=lambda: get_settings().graph_hops)
+    top_k: int = Field(default_factory=lambda: get_settings().top_k)
+
+    def _get_relevant_documents(
+        self,
+        query: str,
+        *,
+        run_manager: CallbackManagerForRetrieverRun | None = None,
+    ) -> list[Document]:
+        entities = extract_query_entities(query, llm=self.llm)
+        if not entities:
+            return []
+
+        lucene_terms = [_escape_lucene(e) for e in entities if e.strip()]
+        if not lucene_terms:
+            return []
+        search_query = " OR ".join(lucene_terms)
+
+        # Bound k-hop traversal safely (Cypher relationship length cannot be parameterized)
+        safe_hops = max(1, min(int(self.hops), 3))
+        neo4j_graph = self.graph or get_neo4j_graph()
+
+        cypher = f"""
+        CALL db.index.fulltext.queryNodes($index_name, $search_query) YIELD node, score
+        WHERE NOT node:Document
+        WITH node, score
+        ORDER BY score DESC
+        LIMIT $limit
+        MATCH path = (node)-[*1..{safe_hops}]-(neighbor)
+        UNWIND relationships(path) AS rel
+        WITH node, score, startNode(rel) AS s, type(rel) AS rel_type, endNode(rel) AS t
+        WITH
+            coalesce(node.id, node.name, '') AS matched_entity,
+            score,
+            collect(DISTINCT (
+                coalesce(s.id, s.name, labels(s)[0]) + ' -[' + rel_type + ']-> ' +
+                coalesce(t.id, t.name, labels(t)[0])
+            ))[..20] AS facts,
+            collect(DISTINCT CASE WHEN t:Document THEN {{
+                chunk_id: coalesce(t.chunk_id, t.id, ''),
+                policy_id: coalesce(t.policy_id, ''),
+                section: coalesce(t.section, 'General'),
+                source_document: coalesce(t.source_document, 'unknown'),
+                page_number: t.page_number,
+                text: coalesce(t.text, '')
+            }} ELSE NULL END) AS docs
+        RETURN matched_entity, score, facts, docs
+        """
+
+        rows = neo4j_graph.query(
+            cypher,
+            params={
+                "index_name": self.entity_index,
+                "search_query": search_query,
+                "limit": self.top_k,
+            },
         )
-    RETURN
-        p.id AS policy_id,
-        coalesce(p.name, p.id) AS policy_name,
-        coalesce(p.section, 'General') AS section,
-        coalesce(p.chunk_id, '') AS chunk_id,
-        coalesce(p.summary, '') AS summary,
-        collect(DISTINCT CASE WHEN c IS NOT NULL THEN {
-            id: c.id,
-            name: coalesce(c.name, c.id),
-            description: coalesce(c.description, '')
-        } ELSE NULL END) AS conditions,
-        collect(DISTINCT CASE WHEN prod IS NOT NULL THEN prod.name ELSE NULL END) AS products
-    LIMIT $limit
-    """
 
-    policies: list[dict[str, Any]] = []
-    relationships: list[str] = []
+        documents: list[Document] = []
+        seen_chunks: set[str] = set()
 
-    try:
-        if not clean_pids and not kws:
-            return {"policies": [], "relationships": []}
-
-        with neo4j_driver.session(database=settings.neo4j_database) as session:
-            for rec in session.run(cypher, pids=clean_pids, keywords=kws, limit=limit):
-                conds = [c for c in rec["conditions"] if c is not None]
-                prods = [p for p in rec["products"] if p]
-                policies.append(
-                    {
-                        "policy_id": rec["policy_id"],
-                        "policy_name": rec["policy_name"],
-                        "section": rec["section"],
-                        "chunk_id": rec["chunk_id"],
-                        "summary": rec["summary"],
-                        "conditions": conds,
-                        "products": prods,
-                    }
+        for row in rows:
+            facts = [f for f in (row.get("facts") or []) if f]
+            if facts:
+                fact_text = (
+                    f"Graph facts for '{row.get('matched_entity', '')}':\n"
+                    + "\n".join(f"- {f}" for f in facts)
                 )
-                for cond in conds:
-                    desc = f": {cond['description']}" if cond["description"] else ""
-                    relationships.append(f"({rec['policy_id']})-[HAS_CONDITION]->({cond['name']}{desc})")
-                    for prod_name in prods:
-                        relationships.append(f"({cond['name']})-[APPLIES_TO]->({prod_name})")
+                documents.append(
+                    Document(
+                        page_content=fact_text,
+                        metadata={
+                            "retrieval_source": "graph",
+                            "matched_entity": row.get("matched_entity", ""),
+                            "score": float(row["score"]) if row.get("score") is not None else None,
+                            "policy_id": "",
+                            "section": "Graph Relationships",
+                            "chunk_id": "",
+                            "source_document": "neo4j_graph",
+                        },
+                    )
+                )
 
-        return {"policies": policies, "relationships": relationships}
-    finally:
-        if owns_driver and neo4j_driver is not None:
-            neo4j_driver.close()
+            for doc_info in row.get("docs") or []:
+                if not doc_info or not doc_info.get("text"):
+                    continue
+                cid = str(doc_info.get("chunk_id", ""))
+                if cid and cid in seen_chunks:
+                    continue
+                if cid:
+                    seen_chunks.add(cid)
+                documents.append(
+                    Document(
+                        page_content=str(doc_info["text"]),
+                        metadata={
+                            "retrieval_source": "graph",
+                            "policy_id": str(doc_info.get("policy_id", "")),
+                            "section": str(doc_info.get("section", "General")),
+                            "chunk_id": cid,
+                            "source_document": str(doc_info.get("source_document", "unknown")),
+                            "page_number": doc_info.get("page_number"),
+                            "score": float(row["score"]) if row.get("score") is not None else None,
+                        },
+                    )
+                )
+
+        logger.info("GraphRetriever returned %d Document(s) for entities=%s.", len(documents), entities)
+        return documents
