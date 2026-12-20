@@ -1,0 +1,35 @@
+flowchart LR
+    subgraph DocLayer["Document & Vector Layer (Neo4jVector + add_graph_documents)"]
+        Doc["Document (:Document) | id, chunk_id, text, embedding, policy_id, policy_name, section, source_document, page_number"]
+    end
+
+    subgraph BusinessLayer["Order & Request Entities (ALLOWED_NODES)"]
+        Customer["Customer"]
+        Order["Order"]
+        Product["Product"]
+        Payment["Payment"]
+        Delivery["Delivery"]
+        RefundRequest["RefundRequest"]
+        Evidence["Evidence"]
+    end
+
+    subgraph PolicyLayer["Policy Entities (ALLOWED_NODES)"]
+        RefundPolicy["RefundPolicy"]
+        PolicyCondition["PolicyCondition"]
+    end
+
+    Customer -->|"PLACED"| Order
+    Order -->|"CONTAINS"| Product
+    Order -->|"HAS_PAYMENT"| Payment
+    Order -->|"HAS_DELIVERY"| Delivery
+    Product -->|"SUBJECT_TO"| RefundPolicy
+    RefundPolicy -->|"HAS_CONDITION"| PolicyCondition
+    RefundRequest -->|"RELATES_TO"| Order
+    RefundRequest -->|"HAS_EVIDENCE"| Evidence
+    RefundRequest -->|"EVALUATED_AGAINST"| RefundPolicy
+
+    RefundPolicy -.->|"MENTIONED_IN (allowed label)"| Doc
+    PolicyCondition -.->|"MENTIONED_IN (allowed label)"| Doc
+    Product -.->|"MENTIONED_IN (allowed label)"| Doc
+
+    Note["Note: ontology/graph.py passes flat ALLOWED_NODES and ALLOWED_RELATIONSHIPS lists to LLMGraphTransformer (not strict triples). Edges shown reflect the refund domain semantics. add_graph_documents(include_source=True) links extracted entities to :Document nodes."]

@@ -1,0 +1,36 @@
+flowchart TD
+    Query["Customer Search Query (from retrieve_context)"]
+
+    subgraph PathA["Path A: Graph Retrieval (ontology/graph.py) - weight = 0.6"]
+        EntExt["extract_query_entities() (structured QueryEntities LLM call)"]
+        Lucene["_escape_lucene() + OR join"]
+        FTQuery["Neo4j Entity Full-Text Search (refund_entity_fulltext_index)"]
+        GR["GraphRetriever (BaseRetriever)"]
+        Cypher["Fixed Parameterized Read-Only Cypher (no LLM Cypher)"]
+        KHop["Bounded K-hop Traversal (1..graph_hops, default=2, max=3)"]
+        GraphDocs["LangChain Documents (graph facts + linked :Document chunks)"]
+    end
+
+    subgraph PathB["Path B: Hybrid Vector Retrieval (rag/ingestion.py + rag/retrieval.py) - weight = 0.4"]
+        Emb["get_embeddings() (sentence-transformers/all-MiniLM-L6-v2)"]
+        VecSearch["Neo4j Vector Search (refund_policy_vector_index)"]
+        BM25["Neo4j Full-Text BM25 Search (refund_policy_keyword_index)"]
+        HybridDocs["Neo4jVector (search_type='hybrid', k=5)"]
+    end
+
+    subgraph Fusion["Combined Retrieval (rag/retrieval.py)"]
+        Ensemble["EnsembleRetriever (weights: graph=0.6, vector=0.4)"]
+        RRF["Reciprocal Rank Fusion (RRF)"]
+        Split["_documents_to_results() - deduplicate by chunk_id"]
+        Ctx["format_combined_context() - Policy Chunks + Graph Facts"]
+    end
+
+    Query --> EntExt --> Lucene --> FTQuery --> GR
+    GR --> Cypher --> KHop --> GraphDocs
+
+    Query --> Emb --> VecSearch --> HybridDocs
+    Query --> BM25 --> HybridDocs
+
+    GraphDocs --> Ensemble
+    HybridDocs --> Ensemble
+    Ensemble --> RRF --> Split --> Ctx

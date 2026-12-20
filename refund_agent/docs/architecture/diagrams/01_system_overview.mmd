@@ -1,0 +1,68 @@
+flowchart TB
+    subgraph Users["Actors"]
+        Customer["Customer / Support Agent"]
+        Admin["Policy Admin / Developer"]
+    end
+
+    subgraph API["FastAPI Service (app.py)"]
+        Health["GET /health"]
+        IngestEP["POST /ingest"]
+        DecisionEP["POST /refund/decision"]
+    end
+
+    subgraph Ingestion["Policy Ingestion Pipeline (rag/ingestion.py)"]
+        LoadChunk["Load & Chunk PDF/DOCX/TXT"]
+        Transform["LLMGraphTransformer (10 nodes / 10 rels)"]
+        Embed["HuggingFaceEmbeddings (all-MiniLM-L6-v2)"]
+    end
+
+    subgraph Neo4jDB["Single Neo4j 5.11+ Database"]
+        KG["Knowledge Graph (Entities + :Document nodes)"]
+        VecIdx["Native Vector Index (refund_policy_vector_index)"]
+        BmIdx["Full-Text BM25 Index (refund_policy_keyword_index)"]
+        EntIdx["Entity Full-Text Index (refund_entity_fulltext_index)"]
+    end
+
+    subgraph Workflow["LangGraph StateGraph (orchestrator/workflow.py)"]
+        Extract["extract_input + raw_input guardrail"]
+        Retrieve["retrieve_context (EnsembleRetriever RRF)"]
+        PreG["pre_guardrail (decision/guardrails.py)"]
+        EvalLLM["evaluate_refund (decision/generator.py)"]
+        PostG["post_guardrail (decision/guardrails.py)"]
+        Final["final_response"]
+    end
+
+    subgraph Outcomes["Eligibility Outcomes (No Payment Execution)"]
+        Approved["APPROVED"]
+        Rejected["REJECTED"]
+        Review["HUMAN_REVIEW_REQUIRED"]
+    end
+
+    Admin -->|"Upload PDF/DOCX/TXT"| IngestEP
+    IngestEP --> LoadChunk
+    LoadChunk --> Transform
+    LoadChunk --> Embed
+    Transform --> KG
+    KG --> EntIdx
+    Embed --> VecIdx
+    KG --> BmIdx
+
+    Customer -->|"Health check"| Health
+    Health --> Neo4jDB
+
+    Customer -->|"Text / Image / Both"| DecisionEP
+    DecisionEP --> Extract
+    Extract --> Retrieve
+    Retrieve <-->|"GraphRetriever (0.6)"| EntIdx
+    Retrieve <-->|"Graph traversal"| KG
+    Retrieve <-->|"Neo4jVector hybrid (0.4)"| VecIdx
+    Retrieve <-->|"BM25 keyword"| BmIdx
+    Retrieve --> PreG
+    PreG -->|"passed"| EvalLLM
+    PreG -->|"blocked / insufficient"| Final
+    EvalLLM --> PostG
+    PostG --> Final
+
+    Final --> Approved
+    Final --> Rejected
+    Final --> Review

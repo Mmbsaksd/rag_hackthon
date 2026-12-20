@@ -1,0 +1,39 @@
+flowchart TD
+    Files["Policy Documents (.pdf / .docx / .txt)"]
+    EP["POST /ingest (app.py: ingest_policies)"]
+    Save["Save files to data/refund_policies/"]
+    Entry["ingest_policy_files() (rag/ingestion.py)"]
+
+    subgraph Loading["1. Text Extraction & Chunking"]
+        Load["load_policy_pages() - PyMuPDF / python-docx / Path.read_text"]
+        Split["build_policy_documents() - RecursiveCharacterTextSplitter (size=800, overlap=120)"]
+        Meta["Metadata Enrichment: id, chunk_id, policy_id, policy_name, section, source_document, page_number"]
+        Dedup["Batch Deduplication by SHA-1 chunk_id"]
+    end
+
+    subgraph GraphWrite["2. Neo4j Graph Storage"]
+        MergeDoc["_ensure_document_metadata() - MERGE :Document properties"]
+        LLMTrans["LLMGraphTransformer (ALLOWED_NODES / ALLOWED_RELATIONSHIPS)"]
+        Convert["convert_to_graph_documents(batch)"]
+        AddGraph["Neo4jGraph.add_graph_documents(baseEntityLabel=True, include_source=True)"]
+    end
+
+    subgraph IndexBuild["3. Neo4j 5.11+ Indexes"]
+        EntIdx["create_entity_fulltext_index() (refund_entity_fulltext_index)"]
+        Embed["get_embeddings() - all-MiniLM-L6-v2 (CPU, normalized)"]
+        VecStore["build_hybrid_vector_store() - Neo4jVector.from_existing_graph(search_type='hybrid')"]
+        NativeVec["Vector Index (refund_policy_vector_index)"]
+        KeywordIdx["Full-Text BM25 Index (refund_policy_keyword_index)"]
+    end
+
+    Resp["IngestionResponse (status, counts, policy_ids, errors)"]
+
+    Files --> EP --> Save --> Entry
+    Entry --> Load --> Split --> Meta --> Dedup
+    Dedup --> MergeDoc --> LLMTrans --> Convert --> AddGraph
+    AddGraph --> EntIdx
+    AddGraph --> Embed --> VecStore
+    VecStore --> NativeVec
+    VecStore --> KeywordIdx
+    EntIdx --> Resp
+    VecStore --> Resp

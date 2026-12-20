@@ -6,6 +6,8 @@ A minimal, hackathon-ready refund verification backend using **ONE Neo4j 5.11+ d
 
 ## Architecture
 
+See the full architecture docs, Mermaid sources, and rendered SVG diagrams in [docs/architecture/README.md](docs/architecture/README.md).
+
 ```text
 Ingestion:
   PDF / DOCX / TXT → RecursiveCharacterTextSplitter

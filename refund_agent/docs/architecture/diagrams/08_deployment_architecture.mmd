@@ -1,0 +1,33 @@
+flowchart TB
+    subgraph Current["Currently Implemented Local / Dev Components"]
+        Env[".env / config.py (pydantic-settings)"]
+        FastAPI["FastAPI + Uvicorn (app:app)"]
+        EmbedLocal["Sentence Transformers (all-MiniLM-L6-v2, CPU)"]
+        Disk["Local Policies Dir (data/refund_policies/)"]
+        Neo4j["Neo4j 5.11+ Container (bolt:7687, browser:7474) | Graph + Vector + BM25 + Entity Full-Text"]
+        LLM["External LLM API (Google Gemini default / Groq optional)"]
+        JudgeLLM["External Judge LLM API (Offline evaluation only)"]
+    end
+
+    subgraph Future["Recommended Future Production Components (NOT YET IMPLEMENTED)"]
+        OMS["Trusted Order Management System (replaces demo transactions.json)"]
+        Auth["Authentication / Authorization + Rate Limiting"]
+        ObjStore["Cloud Object Storage (S3 / Azure Blob for uploaded docs & images)"]
+        Obs["Centralized Logging, Tracing & Metrics (e.g., OpenTelemetry / Prometheus)"]
+        HA["Managed Neo4j Aura / Clustered HA + Secrets Manager"]
+        Queue["Human Review Queue UI & Case Management Workflow"]
+    end
+
+    Env --> FastAPI
+    FastAPI --> EmbedLocal
+    FastAPI --> Disk
+    FastAPI --> Neo4j
+    FastAPI --> LLM
+    JudgeLLM -.->|"offline only"| Env
+
+    FastAPI -.->|"future"| OMS
+    FastAPI -.->|"future"| Auth
+    Disk -.->|"future"| ObjStore
+    FastAPI -.->|"future"| Obs
+    Neo4j -.->|"future"| HA
+    FastAPI -.->|"future"| Queue

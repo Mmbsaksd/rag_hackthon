@@ -1,0 +1,38 @@
+flowchart TD
+    subgraph Offline["Offline Evaluation Only (evaluation/evaluate.py) - Isolated from Live API"]
+        Dataset["Golden Dataset (evaluation/test_cases.json - 8 cases: TC-001..TC-008)"]
+        Scenarios["Test Scenarios (APPROVED, REJECTED, HUMAN_REVIEW_REQUIRED, prompt injection)"]
+        Runner["run_evaluation() invokes refund_workflow"]
+
+        subgraph DetMetrics["Deterministic Metrics (compute_metrics)"]
+            DecM["Decision Metrics: accuracy, precision, recall, f1_score, macro_f1, per_class, confusion_matrix"]
+            RetM["Retrieval Metrics: retrieval_recall_at_5, mrr"]
+            SafeM["Safety Metrics: structured_output_validity, policy_citation_validity, human_review_rate, guardrail_override_rate"]
+        end
+
+        subgraph RAGAS["RAGAS Collection Metrics (evaluate_with_ragas, async .ascore())"]
+            Faith["Faithfulness.ascore(user_input, response, retrieved_contexts)"]
+            Rel["AnswerRelevancy.ascore(user_input, response)"]
+        end
+
+        subgraph Judge["Offline LLM-as-a-Judge (judge_decision)"]
+            JLLM["get_judge_llm() (JUDGE_PROVIDER / JUDGE_MODEL)"]
+            JScores["policy_adherence, evidence_grounding, reasoning_quality (1-5) + overall_score"]
+        end
+
+        Report["evaluation/evaluation_report.json"]
+    end
+
+    subgraph Live["Live Refund Processing (Never Uses Judge or RAGAS)"]
+        API["POST /refund/decision -> refund_workflow"]
+    end
+
+    Dataset --> Scenarios --> Runner
+    Runner -->|"shared StateGraph"| API
+    Runner --> DetMetrics
+    Runner --> RAGAS
+    Runner --> JLLM --> JScores
+    DetMetrics --> Report
+    Faith --> Report
+    Rel --> Report
+    JScores --> Report

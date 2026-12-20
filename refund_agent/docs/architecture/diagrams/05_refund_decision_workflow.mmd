@@ -1,0 +1,26 @@
+flowchart TD
+    Start((START))
+    N1["1. extract_input | validate_raw_input() + extract_customer_input()"]
+    N2["2. retrieve_context | rag.retrieval.retrieve_context() (skips DB if raw guardrail failed)"]
+    N3["3. pre_guardrail | validate_pre_decision() (data, availability, readability, conflicts, injection warnings)"]
+    Route{"_route_after_pre_guardrail(): guardrail_result.passed?"}
+    N4["4. evaluate_refund | evaluate_refund_decision() (single structured LLM call)"]
+    N5["5. post_guardrail | validate_post_decision() (schema, IDs, verbatim quote, contradictions)"]
+    N6["6. final_response | serialize RefundDecision dict"]
+    End((END))
+
+    subgraph Outcomes["Final Decision Values"]
+        A["APPROVED"]
+        R["REJECTED"]
+        H["HUMAN_REVIEW_REQUIRED"]
+    end
+
+    Start --> N1 --> N2 --> N3 --> Route
+    Route -->|"True (safe & sufficient)"| N4
+    Route -->|"False (blocked / insufficient)"| N6
+    N4 --> N5 --> N6
+    N6 --> End
+
+    N6 -.-> A
+    N6 -.-> R
+    N6 -.-> H

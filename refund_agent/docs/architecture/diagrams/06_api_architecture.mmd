@@ -1,0 +1,32 @@
+flowchart LR
+    Client["Client / Swagger UI (/docs)"]
+
+    subgraph FastAPI["FastAPI Application (app.py)"]
+        H["GET /health"]
+        I["POST /ingest (multipart: files, policy_id?, policy_name?)"]
+        D["POST /refund/decision (multipart: query?, image?)"]
+    end
+
+    subgraph Handlers["Internal Modules"]
+        HealthFn["ontology.graph.get_neo4j_health()"]
+        IngestFn["rag.ingestion.ingest_policy_files()"]
+        SaveFiles["Save under data/refund_policies/"]
+        WF["orchestrator.workflow.refund_workflow.invoke()"]
+    end
+
+    subgraph Responses["JSON Responses"]
+        HResp["{status, llm_provider, neo4j: {connected, document_nodes, indexes}}"]
+        IResp["IngestionResponse {status, documents_processed, chunks_stored, graph_documents_stored, policy_ids, errors}"]
+        DResp["RefundDecision {decision, justification, policy_references, satisfied_conditions, violated_conditions, missing_information, confidence}"]
+        Err400["HTTP 400 (unsupported file / empty input)"]
+        Err500["HTTP 500 (unhandled backend exception)"]
+    end
+
+    Client --> H --> HealthFn --> HResp
+    Client --> I --> SaveFiles --> IngestFn --> IResp
+    I -.->|"invalid file / empty"| Err400
+    IngestFn -.->|"exception"| Err500
+
+    Client --> D --> WF --> DResp
+    D -.->|"no query & no image"| Err400
+    WF -.->|"exception"| Err500
